@@ -99,6 +99,10 @@ bash ~/Desktop/yandex-smart-home-mac/build.sh
 
 **Ошибка при сборке.** Проверьте версию macOS (нужна 13+) и выполните `xcode-select --install`. Если не помогло, создайте [Issue](https://github.com/kolosovtem/yandex-smart-home-mac/issues) с текстом из Терминала.
 
+## Поддержка
+
+Нашли ошибку, есть идея или хотите сказать спасибо? Пишите в Telegram: **[t.me/dobroeagency](https://t.me/dobroeagency)**. В самом приложении эта ссылка тоже есть, внизу окна.
+
 ## Структура проекта
 
 ```
