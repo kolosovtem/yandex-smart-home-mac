@@ -361,6 +361,7 @@ struct RootView: View {
                 HomeView()
             }
             AgencyBanner()
+            DeveloperCredit()
             if let e = store.errorText {
                 Divider()
                 Text(e).font(.caption).foregroundColor(.red)
@@ -412,7 +413,30 @@ struct AgencyBanner: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .help("Открыть dobroe.agency")
-        .padding(.horizontal, 10).padding(.bottom, 10).padding(.top, 4)
+        .padding(.horizontal, 10).padding(.bottom, 4).padding(.top, 4)
+    }
+}
+
+struct DeveloperCredit: View {
+    static let url = URL(string: "https://produmano.kg/?utm_source=yandex_home_mac&utm_medium=app&utm_campaign=developer_credit")!
+    @State private var hover = false
+
+    var body: some View {
+        Button { NSWorkspace.shared.open(Self.url) } label: {
+            HStack(spacing: 4) {
+                Text("Разработано").foregroundColor(.secondary)
+                Text("produmano.kg").fontWeight(.semibold)
+                    .foregroundColor(hover ? .accentColor : .primary)
+                    .underline(hover)
+            }
+            .font(.caption2)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Открыть produmano.kg")
+        .padding(.bottom, 10)
     }
 }
 
