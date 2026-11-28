@@ -424,6 +424,7 @@ struct RootView: View {
             }
             Divider()
             AgencyBanner().padding(.top, 6)
+            SupportLink()
             DeveloperCredit()
             if let e = store.errorText {
                 Divider()
@@ -865,6 +866,30 @@ struct AgencyBanner: View {
         .onHover { hover = $0 }
         .help("Открыть dobroe.agency")
         .padding(.horizontal, 10).padding(.bottom, 4).padding(.top, 4)
+    }
+}
+
+struct SupportLink: View {
+    static let url = URL(string: "https://t.me/dobroeagency")!
+    @State private var hover = false
+
+    var body: some View {
+        Button { NSWorkspace.shared.open(Self.url) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "paperplane.fill").font(.system(size: 10))
+                Text("Поддержка или хотите сказать спасибо?").foregroundColor(.secondary)
+                Text("Telegram").fontWeight(.semibold)
+                    .underline(hover)
+            }
+            .font(.caption2)
+            .foregroundColor(hover ? .accentColor : .primary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Написать в t.me/dobroeagency")
+        .padding(.bottom, 4)
     }
 }
 
