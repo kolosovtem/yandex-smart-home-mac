@@ -85,6 +85,10 @@ struct Device: Identifiable {
     var onOff: Capability? { capabilities.first { $0.type == "devices.capabilities.on_off" } }
     var isOn: Bool { asBool(onOff?.value) ?? false }
     var isOffline: Bool { state == "offline" }
+    var brightness: Int? {
+        capabilities.first { $0.shortType == "range" && $0.instance == "brightness" }
+            .flatMap { asDouble($0.value) }.map { Int($0.rounded()) }
+    }
     var extraCapabilities: [Capability] {
         capabilities.filter { ["range", "color_setting", "mode", "toggle"].contains($0.shortType) }
     }
@@ -123,6 +127,29 @@ enum L {
         "turbo": "Турбо", "normal": "Обычный", "night": "Ночной",
     ]
     static func mode(_ m: String) -> String { modes[m] ?? m }
+
+    static let props: [String: String] = [
+        "temperature": "Температура", "humidity": "Влажность", "co2_level": "CO₂",
+        "battery_level": "Батарея", "power": "Мощность", "voltage": "Напряжение",
+        "amperage": "Ток", "illumination": "Освещённость", "pm2.5_density": "PM2.5",
+        "pm10_density": "PM10", "pm1_density": "PM1", "tvoc": "TVOC", "pressure": "Давление",
+        "water_level": "Уровень воды", "food_level": "Корм", "meter": "Счётчик",
+        "motion": "Движение", "open": "Открытие", "water_leak": "Протечка", "smoke": "Дым",
+        "gas": "Газ", "vibration": "Вибрация", "button": "Кнопка",
+    ]
+    static func prop(_ i: String) -> String { props[i] ?? inst(i) }
+
+    static func tint(_ t: String) -> Color {
+        let s = t.replacingOccurrences(of: "devices.types.", with: "")
+        if s.hasPrefix("light") { return .orange }
+        if s.hasPrefix("socket") || s.hasPrefix("switch") { return .green }
+        if s.hasPrefix("thermostat") { return .blue }
+        if s.hasPrefix("media_device") || s.hasPrefix("smart_speaker") { return .purple }
+        if s.hasPrefix("humidifier") || s.hasPrefix("purifier") { return .teal }
+        if s.hasPrefix("openable") { return .indigo }
+        if s.hasPrefix("cooking") { return .red }
+        return .accentColor
+    }
 
     static let events: [String: String] = [
         "detected": "есть движение", "not_detected": "нет движения", "opened": "открыто",
@@ -225,7 +252,35 @@ final class HomeStore: ObservableObject {
     @Published var lastUpdate: Date?
     @Published var token: String? = Keychain.load()
     @Published var runningScenario: String?
+    @Published var favorites: [String] = UserDefaults.standard.stringArray(forKey: "favorites") ?? [] {
+        didSet { UserDefaults.standard.set(favorites, forKey: "favorites") }
+    }
+    @Published var hidden: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hidden") ?? []) {
+        didSet { UserDefaults.standard.set(Array(hidden), forKey: "hidden") }
+    }
     private var timer: Timer?
+
+    func device(_ id: String) -> Device? { devices.first { $0.id == id } }
+    var favoriteDevices: [Device] { favorites.compactMap { device($0) } }
+    func visible(_ ds: [Device], includeHidden: Bool) -> [Device] {
+        includeHidden ? ds : ds.filter { !hidden.contains($0.id) }
+    }
+    func toggleFavorite(_ id: String) {
+        if let i = favorites.firstIndex(of: id) {
+            favorites.remove(at: i)
+        } else {
+            favorites.append(id)
+            hidden.remove(id)
+        }
+    }
+    func toggleHidden(_ id: String) {
+        if hidden.contains(id) {
+            hidden.remove(id)
+        } else {
+            hidden.insert(id)
+            favorites.removeAll { $0 == id }
+        }
+    }
 
     init() {
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -350,6 +405,9 @@ struct YandexHomeApp: App {
 struct RootView: View {
     @EnvironmentObject var store: HomeStore
     @State private var showSettings = false
+    @State private var editMode = false
+    @State private var detailId: String?
+    @AppStorage("selectedTab") private var tab = "all"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -357,10 +415,15 @@ struct RootView: View {
             Divider()
             if store.token == nil || showSettings {
                 SettingsView(close: { showSettings = false })
+            } else if let id = detailId, let d = store.device(id) {
+                DeviceDetailView(device: d, back: { withAnimation(.easeInOut(duration: 0.15)) { detailId = nil } })
             } else {
-                HomeView()
+                DashboardView(tab: $tab, editMode: $editMode, openDetail: { id in
+                    withAnimation(.easeInOut(duration: 0.15)) { detailId = id }
+                })
             }
-            AgencyBanner()
+            Divider()
+            AgencyBanner().padding(.top, 6)
             DeveloperCredit()
             if let e = store.errorText {
                 Divider()
@@ -368,16 +431,38 @@ struct RootView: View {
                     .padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .frame(width: 360)
+        .frame(width: 400)
         .onAppear { Task { await store.refresh() } }
     }
 
     var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "house.fill").foregroundColor(.accentColor)
-            Text("Умный дом Yandex").font(.headline)
+            ZStack {
+                RoundedRectangle(cornerRadius: 7).fill(Color.accentColor).frame(width: 26, height: 26)
+                Image(systemName: "house.fill").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Умный дом Yandex").font(.headline)
+                if let t = store.lastUpdate {
+                    Text("обновлено в \(t.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
             Spacer()
             if store.isLoading { ProgressView().controlSize(.small) }
+            if store.token != nil && !showSettings && detailId == nil {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { editMode.toggle() }
+                } label: {
+                    if editMode {
+                        Text("Готово").font(.system(size: 12, weight: .semibold))
+                    } else {
+                        Image(systemName: "pencil")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .help(editMode ? "Закончить настройку" : "Избранное и скрытые устройства")
+            }
             Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless).help("Обновить")
             Button { showSettings.toggle() } label: { Image(systemName: "gearshape") }
@@ -385,7 +470,373 @@ struct RootView: View {
             Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
                 .buttonStyle(.borderless).help("Выйти из программы")
         }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+    }
+}
+
+// MARK: - Dashboard
+
+struct DashboardView: View {
+    @EnvironmentObject var store: HomeStore
+    @Binding var tab: String
+    @Binding var editMode: Bool
+    var openDetail: (String) -> Void
+
+    var roomsWithDevices: [Room] {
+        store.rooms.filter { r in store.devices.contains { $0.room == r.id } }
+    }
+    var currentTab: String {
+        if tab == "fav" || tab == "all" { return tab }
+        return roomsWithDevices.contains { $0.id == tab } ? tab : "all"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    RoomChip(title: "Избранное", symbol: "star.fill", selected: currentTab == "fav") { tab = "fav" }
+                    RoomChip(title: "Все", symbol: "square.grid.2x2.fill", selected: currentTab == "all") { tab = "all" }
+                    ForEach(roomsWithDevices) { r in
+                        RoomChip(title: r.name, symbol: nil, selected: currentTab == r.id) { tab = r.id }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if editMode { editHint }
+                    if (currentTab == "fav" || currentTab == "all") && !store.scenarios.isEmpty && !editMode {
+                        scenariosStrip
+                    }
+                    content
+                    hiddenFooter
+                }
+                .padding(.horizontal, 12).padding(.bottom, 12)
+            }
+        }
+        .frame(height: 450)
+    }
+
+    @ViewBuilder var content: some View {
+        switch currentTab {
+        case "fav":
+            let favs = store.favoriteDevices
+            if favs.isEmpty {
+                EmptyFavoritesView(editMode: $editMode)
+            } else {
+                TileGrid(devices: favs, editMode: editMode, openDetail: openDetail)
+            }
+        case "all":
+            ForEach(store.sections) { sec in
+                let ds = store.visible(sec.devices, includeHidden: editMode)
+                if !ds.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionTitle(sec.title)
+                        TileGrid(devices: ds, editMode: editMode, openDetail: openDetail)
+                    }
+                }
+            }
+            if store.devices.isEmpty && !store.isLoading {
+                Text("Устройств пока нет").foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity).padding(.top, 40)
+            }
+        default:
+            let ds = store.visible(store.devices.filter { $0.room == currentTab }, includeHidden: editMode)
+            if ds.isEmpty {
+                Text("В этой комнате все устройства скрыты").foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity).padding(.top, 40)
+            } else {
+                TileGrid(devices: ds, editMode: editMode, openDetail: openDetail)
+            }
+        }
+    }
+
+    var scenariosStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle("Сценарии")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(store.scenarios) { s in
+                        Button { Task { await store.run(s) } } label: {
+                            HStack(spacing: 6) {
+                                if store.runningScenario == s.id {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "play.fill").font(.system(size: 9))
+                                }
+                                Text(s.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            }
+                            .padding(.horizontal, 11).padding(.vertical, 7)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    var editHint: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "hand.tap.fill").foregroundColor(.accentColor)
+            Text("Нажмите ★, чтобы добавить устройство в избранное, и 👁, чтобы скрыть лишнее. Скрытые показаны бледными, их можно вернуть.")
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+        }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.10)))
+    }
+
+    @ViewBuilder var hiddenFooter: some View {
+        let scope: [Device] = currentTab == "all" ? store.devices
+            : currentTab == "fav" ? [] : store.devices.filter { $0.room == currentTab }
+        let n = scope.filter { store.hidden.contains($0.id) }.count
+        if n > 0 && !editMode {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { editMode = true }
+            } label: {
+                Label("Скрыто устройств: \(n) · показать", systemImage: "eye.slash")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct RoomChip: View {
+    let title: String
+    let symbol: String?
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let s = symbol { Image(systemName: s).font(.system(size: 10, weight: .semibold)) }
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundColor(selected ? .white : .primary)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.07)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct EmptyFavoritesView: View {
+    @Binding var editMode: Bool
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "star.circle").font(.system(size: 40)).foregroundColor(.yellow)
+            Text("Здесь будут избранные устройства").font(.headline)
+            Text("Нажмите ✎ вверху и отметьте звёздочкой то, чем пользуетесь чаще всего.")
+                .font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center)
+            if !editMode {
+                Button("Выбрать избранное") {
+                    withAnimation(.easeInOut(duration: 0.15)) { editMode = true }
+                }
+                .controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 50)
+    }
+}
+
+struct TileGrid: View {
+    let devices: [Device]
+    let editMode: Bool
+    let openDetail: (String) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            ForEach(devices) { d in
+                DeviceTile(device: d, editMode: editMode, openDetail: openDetail)
+            }
+        }
+    }
+}
+
+struct DeviceTile: View {
+    @EnvironmentObject var store: HomeStore
+    let device: Device
+    let editMode: Bool
+    let openDetail: (String) -> Void
+    @State private var hover = false
+
+    var isFav: Bool { store.favorites.contains(device.id) }
+    var isHidden: Bool { store.hidden.contains(device.id) }
+    var tint: Color { L.tint(device.type) }
+    var active: Bool { device.onOff != nil && device.isOn && !device.isOffline }
+
+    var status: String {
+        if device.isOffline { return "Не в сети" }
+        var parts: [String] = []
+        if device.onOff != nil { parts.append(device.isOn ? "Вкл" : "Выкл") }
+        if device.isOn, let b = device.brightness { parts.append("\(b)%") }
+        parts.append(contentsOf: device.properties.compactMap { $0.display }.prefix(2))
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 4) {
+                ZStack {
+                    Circle().fill(active ? tint : Color.primary.opacity(0.08)).frame(width: 34, height: 34)
+                    Image(systemName: L.icon(device.type))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(active ? .white : .secondary)
+                }
+                Spacer(minLength: 0)
+                if editMode {
+                    Button { store.toggleFavorite(device.id) } label: {
+                        Image(systemName: isFav ? "star.fill" : "star")
+                            .foregroundColor(isFav ? .yellow : .secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(isFav ? "Убрать из избранного" : "В избранное")
+                    Button { store.toggleHidden(device.id) } label: {
+                        Image(systemName: isHidden ? "eye.slash.fill" : "eye")
+                            .foregroundColor(isHidden ? .red : .secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(isHidden ? "Показать" : "Скрыть")
+                } else {
+                    if isFav {
+                        Image(systemName: "star.fill").font(.system(size: 9)).foregroundColor(.yellow)
+                    }
+                    if !device.extraCapabilities.isEmpty || !device.properties.isEmpty {
+                        Button { openDetail(device.id) } label: {
+                            Image(systemName: "slider.horizontal.3").font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Подробнее")
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Text(status).font(.caption2)
+                    .foregroundColor(device.isOffline ? .red : .secondary).lineLimit(1)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 90, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(active ? tint.opacity(0.16) : Color.primary.opacity(hover ? 0.09 : 0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(active ? tint.opacity(0.45) : Color.primary.opacity(0.07), lineWidth: 1)
+        )
+        .opacity(isHidden ? 0.4 : 1)
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+        .onHover { hover = $0 }
+        .onTapGesture { tap() }
+        .contextMenu {
+            Button(isFav ? "Убрать из избранного" : "Добавить в избранное") { store.toggleFavorite(device.id) }
+            Button(isHidden ? "Показать" : "Скрыть") { store.toggleHidden(device.id) }
+            Button("Подробнее") { openDetail(device.id) }
+        }
+        .animation(.easeInOut(duration: 0.15), value: active)
+    }
+
+    func tap() {
+        if editMode { store.toggleFavorite(device.id); return }
+        if device.isOffline { return }
+        if let cap = device.onOff {
+            Task { await store.send(device, type: cap.type, state: ["instance": "on", "value": !device.isOn]) }
+        } else {
+            openDetail(device.id)
+        }
+    }
+}
+
+// MARK: - Device detail
+
+struct DeviceDetailView: View {
+    @EnvironmentObject var store: HomeStore
+    let device: Device
+    let back: () -> Void
+
+    var isFav: Bool { store.favorites.contains(device.id) }
+    var isHidden: Bool { store.hidden.contains(device.id) }
+    var tint: Color { L.tint(device.type) }
+    var active: Bool { device.onOff != nil && device.isOn && !device.isOffline }
+    var roomName: String? { store.rooms.first { $0.id == device.room }?.name }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Button(action: back) {
+                        Label("Назад", systemImage: "chevron.left").font(.system(size: 12, weight: .semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    Spacer()
+                    Button { store.toggleFavorite(device.id) } label: {
+                        Image(systemName: isFav ? "star.fill" : "star").foregroundColor(isFav ? .yellow : .secondary)
+                    }
+                    .buttonStyle(.borderless).help(isFav ? "Убрать из избранного" : "В избранное")
+                    Button { store.toggleHidden(device.id) } label: {
+                        Image(systemName: isHidden ? "eye.slash.fill" : "eye").foregroundColor(isHidden ? .red : .secondary)
+                    }
+                    .buttonStyle(.borderless).help(isHidden ? "Показать" : "Скрыть")
+                }
+
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle().fill(active ? tint : Color.primary.opacity(0.08)).frame(width: 52, height: 52)
+                        Image(systemName: L.icon(device.type))
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(active ? .white : .secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name).font(.title3).fontWeight(.semibold).lineLimit(2)
+                        if let r = roomName { Text(r).font(.caption).foregroundColor(.secondary) }
+                        if device.isOffline { Text("Не в сети").font(.caption).foregroundColor(.red) }
+                    }
+                    Spacer()
+                    if let cap = device.onOff {
+                        Toggle("", isOn: Binding(
+                            get: { device.isOn },
+                            set: { v in Task { await store.send(device, type: cap.type, state: ["instance": "on", "value": v]) } }
+                        ))
+                        .toggleStyle(.switch).labelsHidden()
+                        .disabled(device.isOffline)
+                    }
+                }
+
+                if !device.properties.isEmpty {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(device.properties) { p in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L.prop(p.instance)).font(.caption2).foregroundColor(.secondary)
+                                Text(p.display ?? "—").font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                        }
+                    }
+                }
+
+                ForEach(device.extraCapabilities) { c in
+                    CapabilityControl(device: device, cap: c)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                }
+            }
+            .padding(12)
+        }
+        .frame(height: 494)
     }
 }
 
@@ -445,125 +896,6 @@ struct SectionTitle: View {
     init(_ t: String) { text = t }
     var body: some View {
         Text(text.uppercased()).font(.caption).fontWeight(.semibold).foregroundColor(.secondary)
-    }
-}
-
-struct HomeView: View {
-    @EnvironmentObject var store: HomeStore
-
-    var estimatedHeight: CGFloat {
-        let scen = store.scenarios.isEmpty ? 0 : CGFloat((store.scenarios.count + 1) / 2) * 38 + 24
-        let devs = CGFloat(store.devices.count) * 58 + CGFloat(store.sections.count) * 28
-        return min(560, max(160, scen + devs + 50))
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if !store.scenarios.isEmpty {
-                    SectionTitle("Сценарии")
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
-                        ForEach(store.scenarios) { s in
-                            Button { Task { await store.run(s) } } label: {
-                                HStack(spacing: 6) {
-                                    if store.runningScenario == s.id {
-                                        ProgressView().controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "play.fill").font(.caption2)
-                                    }
-                                    Text(s.name).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 8).padding(.vertical, 7)
-                                .frame(maxWidth: .infinity)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.14)))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                ForEach(store.sections) { sec in
-                    SectionTitle(sec.title).padding(.top, 4)
-                    VStack(spacing: 4) {
-                        ForEach(sec.devices) { d in DeviceRow(device: d) }
-                    }
-                }
-                if store.devices.isEmpty && !store.isLoading && store.errorText == nil {
-                    Text("Устройств пока нет").foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity).padding()
-                }
-                if let t = store.lastUpdate {
-                    Text("Обновлено в \(t.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption2).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .padding(10)
-        }
-        .frame(height: estimatedHeight)
-    }
-}
-
-struct DeviceRow: View {
-    @EnvironmentObject var store: HomeStore
-    let device: Device
-    @State private var expanded = false
-
-    var subtitle: String? {
-        if device.isOffline { return "не в сети" }
-        let parts = device.properties.compactMap { $0.display }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Image(systemName: L.icon(device.type))
-                        .font(.system(size: 15))
-                        .foregroundColor(device.isOn ? .orange : .secondary)
-                        .frame(width: 24)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(device.name).lineLimit(1)
-                        if let sub = subtitle {
-                            Text(sub).font(.caption)
-                                .foregroundColor(device.isOffline ? .red : .secondary).lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if !device.extraCapabilities.isEmpty {
-                        withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
-                    }
-                }
-                if !device.extraCapabilities.isEmpty {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
-                    } label: {
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                }
-                if let cap = device.onOff {
-                    Toggle("", isOn: Binding(
-                        get: { device.isOn },
-                        set: { v in Task { await store.send(device, type: cap.type, state: ["instance": "on", "value": v]) } }
-                    ))
-                    .toggleStyle(.switch).labelsHidden().controlSize(.small)
-                    .disabled(device.isOffline)
-                }
-            }
-            if expanded {
-                ForEach(device.extraCapabilities) { c in
-                    CapabilityControl(device: device, cap: c)
-                }
-            }
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
     }
 }
 
