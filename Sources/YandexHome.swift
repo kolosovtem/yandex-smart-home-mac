@@ -244,6 +244,7 @@ struct YandexAPI {
 
 @MainActor
 final class HomeStore: ObservableObject {
+    static let shared = HomeStore()
     @Published var devices: [Device] = []
     @Published var rooms: [Room] = []
     @Published var scenarios: [Scenario] = []
@@ -388,7 +389,8 @@ final class HomeStore: ObservableObject {
 
 @main
 struct YandexHomeApp: App {
-    @StateObject private var store = HomeStore()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @StateObject private var store = HomeStore.shared
 
     var body: some Scene {
         MenuBarExtra {
@@ -397,6 +399,106 @@ struct YandexHomeApp: App {
             Image(systemName: "house.fill")
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+// MARK: - Display modes (строка меню / панель / виджет)
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let mode = UserDefaults.standard.string(forKey: "displayMode") ?? "menubar"
+        PanelController.shared.apply(mode: mode)
+    }
+}
+
+struct DisplayMode: Identifiable {
+    let id: String
+    let title: String
+    static let all: [DisplayMode] = [
+        DisplayMode(id: "menubar", title: "В строке меню"),
+        DisplayMode(id: "panel", title: "Панель справа, поверх окон"),
+        DisplayMode(id: "desktop", title: "Виджет на рабочем столе"),
+    ]
+}
+
+struct VisualEffectBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active
+        return v
+    }
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+@MainActor
+final class PanelController {
+    static let shared = PanelController()
+    private var panel: NSPanel?
+    private let frameKey = "YandexHomePanelFrame"
+
+    func apply(mode: String) {
+        guard mode == "panel" || mode == "desktop" else {
+            panel?.orderOut(nil)
+            return
+        }
+        let p = panel ?? makePanel()
+        panel = p
+        if mode == "desktop" {
+            // Под всеми окнами, как виджет на рабочем столе
+            p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+            p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+            p.hasShadow = false
+        } else {
+            // Поверх окон, на всех рабочих столах
+            p.level = .floating
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            p.hasShadow = true
+        }
+        p.orderFrontRegardless()
+    }
+
+    func resetPosition() {
+        UserDefaults.standard.removeObject(forKey: "NSWindow Frame " + frameKey)
+        if let p = panel { placeAtRight(p) }
+    }
+
+    private func makePanel() -> NSPanel {
+        let content = RootView()
+            .environmentObject(HomeStore.shared)
+            .background(VisualEffectBackground().ignoresSafeArea())
+            .ignoresSafeArea()
+        let hc = NSHostingController(rootView: AnyView(content))
+        hc.sizingOptions = [.preferredContentSize]
+
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 680),
+            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+            backing: .buffered, defer: false)
+        p.contentViewController = hc
+        p.titleVisibility = .hidden
+        p.titlebarAppearsTransparent = true
+        p.standardWindowButton(.closeButton)?.isHidden = true
+        p.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        p.standardWindowButton(.zoomButton)?.isHidden = true
+        p.isMovableByWindowBackground = true
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hidesOnDeactivate = false
+        p.isReleasedWhenClosed = false
+        p.becomesKeyOnlyIfNeeded = true
+        if !p.setFrameUsingName(frameKey) { placeAtRight(p) }
+        p.setFrameAutosaveName(frameKey)
+        return p
+    }
+
+    private func placeAtRight(_ p: NSPanel) {
+        guard let screen = NSScreen.main else { return }
+        let vf = screen.visibleFrame
+        let size = p.frame.size
+        p.setFrameOrigin(NSPoint(x: vf.maxX - size.width - 16, y: vf.maxY - size.height - 16))
     }
 }
 
@@ -1100,6 +1202,7 @@ struct SettingsView: View {
     @AppStorage("clientId") private var clientId = ""
     @State private var tokenInput = ""
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @AppStorage("displayMode") private var displayMode = "menubar"
 
     func pasted() -> String {
         (NSPasteboard.general.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1156,6 +1259,26 @@ struct SettingsView: View {
             if store.token != nil {
                 Text("Аккаунт подключён. Токен хранится в Связке ключей этого Мака.")
                     .font(.caption).foregroundColor(.green)
+            }
+
+            Divider()
+            Text("Где показывать").font(.headline)
+            Picker("", selection: $displayMode) {
+                ForEach(DisplayMode.all) { m in
+                    Text(m.title).tag(m.id)
+                }
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            .onChange(of: displayMode) { m in PanelController.shared.apply(mode: m) }
+            if displayMode != "menubar" {
+                HStack {
+                    Text("Панель можно перетаскивать за любое пустое место.")
+                        .font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                    Button("К правому краю") { PanelController.shared.resetPosition() }
+                        .controlSize(.small)
+                }
             }
 
             Divider()
