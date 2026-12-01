@@ -85,6 +85,11 @@ struct Device: Identifiable {
     var onOff: Capability? { capabilities.first { $0.type == "devices.capabilities.on_off" } }
     var isOn: Bool { asBool(onOff?.value) ?? false }
     var isOffline: Bool { state == "offline" }
+    func propertyValue(_ instance: String) -> Double? {
+        properties.first { $0.instance == instance }.flatMap { asDouble($0.value) }
+    }
+    var temperature: Double? { propertyValue("temperature") }
+    var humidity: Double? { propertyValue("humidity") }
     var brightness: Int? {
         capabilities.first { $0.shortType == "range" && $0.instance == "brightness" }
             .flatMap { asDouble($0.value) }.map { Int($0.rounded()) }
@@ -138,6 +143,15 @@ enum L {
         "gas": "Газ", "vibration": "Вибрация", "button": "Кнопка",
     ]
     static func prop(_ i: String) -> String { props[i] ?? inst(i) }
+
+    static func temp(_ t: Double) -> String {
+        t == t.rounded() ? "\(Int(t))°" : String(format: "%.1f°", t)
+    }
+    static func tempColor(_ t: Double) -> Color {
+        if t < 18 { return .blue }
+        if t < 26 { return .green }
+        return .orange
+    }
 
     static func tint(_ t: String) -> Color {
         let s = t.replacingOccurrences(of: "devices.types.", with: "")
@@ -274,6 +288,25 @@ final class HomeStore: ObservableObject {
             hidden.remove(id)
         }
     }
+    @Published var pinnedSensors: [String] = UserDefaults.standard.stringArray(forKey: "pinnedSensors") ?? [] {
+        didSet { UserDefaults.standard.set(pinnedSensors, forKey: "pinnedSensors") }
+    }
+    @Published var menuBarSensor: String = UserDefaults.standard.string(forKey: "menuBarSensor") ?? "" {
+        didSet { UserDefaults.standard.set(menuBarSensor, forKey: "menuBarSensor") }
+    }
+    var temperatureDevices: [Device] { devices.filter { $0.temperature != nil } }
+    var pinnedSensorDevices: [Device] { pinnedSensors.compactMap { device($0) }.filter { $0.temperature != nil } }
+    var menuBarText: String? {
+        guard !menuBarSensor.isEmpty, let t = device(menuBarSensor)?.temperature else { return nil }
+        return L.temp(t)
+    }
+    func togglePinned(_ id: String) {
+        if let i = pinnedSensors.firstIndex(of: id) { pinnedSensors.remove(at: i) } else { pinnedSensors.append(id) }
+    }
+    func toggleMenuBar(_ id: String) {
+        menuBarSensor = menuBarSensor == id ? "" : id
+    }
+
     func toggleHidden(_ id: String) {
         if hidden.contains(id) {
             hidden.remove(id)
@@ -396,7 +429,11 @@ struct YandexHomeApp: App {
         MenuBarExtra {
             RootView().environmentObject(store)
         } label: {
-            Image(systemName: "house.fill")
+            if let t = store.menuBarText {
+                Text("\(Image(systemName: "house.fill")) \(t)")
+            } else {
+                Image(systemName: "house.fill")
+            }
         }
         .menuBarExtraStyle(.window)
     }
@@ -609,6 +646,9 @@ struct DashboardView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if editMode { editHint }
+                    if !editMode && !store.pinnedSensorDevices.isEmpty {
+                        ClimateStrip(openDetail: openDetail)
+                    }
                     if (currentTab == "fav" || currentTab == "all") && !store.scenarios.isEmpty && !editMode {
                         scenariosStrip
                     }
@@ -684,7 +724,7 @@ struct DashboardView: View {
     var editHint: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "hand.tap.fill").foregroundColor(.accentColor)
-            Text("Нажмите ★, чтобы добавить устройство в избранное, и 👁, чтобы скрыть лишнее. Скрытые показаны бледными, их можно вернуть.")
+            Text("Нажмите ★, чтобы добавить устройство в избранное, и 👁, чтобы скрыть лишнее. Скрытые показаны бледными, их можно вернуть. Значок 📌 у датчиков закрепляет температуру вверху.")
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
@@ -705,6 +745,48 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct ClimateStrip: View {
+    @EnvironmentObject var store: HomeStore
+    let openDetail: (String) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.pinnedSensorDevices) { d in
+                    let t = d.temperature ?? 0
+                    Button { openDetail(d.id) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "thermometer.medium")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(L.tempColor(t))
+                                Text(d.name).font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                            }
+                            Text(L.temp(t))
+                                .font(.system(size: 26, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                            if let h = d.humidity {
+                                Label("\(Int(h.rounded()))%", systemImage: "drop.fill")
+                                    .font(.caption2).foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(minWidth: 112, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(L.tempColor(t).opacity(0.12)))
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(L.tempColor(t).opacity(0.35), lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Открепить") { store.togglePinned(d.id) }
+                        Button(store.menuBarSensor == d.id ? "Убрать из строки меню" : "Показывать в строке меню") { store.toggleMenuBar(d.id) }
+                    }
+                }
+            }
         }
     }
 }
@@ -773,6 +855,7 @@ struct DeviceTile: View {
 
     var isFav: Bool { store.favorites.contains(device.id) }
     var isHidden: Bool { store.hidden.contains(device.id) }
+    var isPinned: Bool { store.pinnedSensors.contains(device.id) }
     var tint: Color { L.tint(device.type) }
     var active: Bool { device.onOff != nil && device.isOn && !device.isOffline }
 
@@ -808,6 +891,14 @@ struct DeviceTile: View {
                     }
                     .buttonStyle(.borderless)
                     .help(isHidden ? "Показать" : "Скрыть")
+                    if device.temperature != nil {
+                        Button { store.togglePinned(device.id) } label: {
+                            Image(systemName: isPinned ? "pin.fill" : "pin")
+                                .foregroundColor(isPinned ? .orange : .secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(isPinned ? "Открепить температуру" : "Закрепить температуру вверху")
+                    }
                 } else {
                     if isFav {
                         Image(systemName: "star.fill").font(.system(size: 9)).foregroundColor(.yellow)
@@ -845,6 +936,10 @@ struct DeviceTile: View {
         .contextMenu {
             Button(isFav ? "Убрать из избранного" : "Добавить в избранное") { store.toggleFavorite(device.id) }
             Button(isHidden ? "Показать" : "Скрыть") { store.toggleHidden(device.id) }
+            if device.temperature != nil {
+                Button(isPinned ? "Открепить температуру" : "Закрепить температуру вверху") { store.togglePinned(device.id) }
+                Button(store.menuBarSensor == device.id ? "Убрать из строки меню" : "Показывать в строке меню") { store.toggleMenuBar(device.id) }
+            }
             Button("Подробнее") { openDetail(device.id) }
         }
         .animation(.easeInOut(duration: 0.15), value: active)
@@ -928,6 +1023,21 @@ struct DeviceDetailView: View {
                             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
                         }
                     }
+                }
+
+                if device.temperature != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Закрепить температуру вверху дашборда", isOn: Binding(
+                            get: { store.pinnedSensors.contains(device.id) },
+                            set: { _ in store.togglePinned(device.id) }))
+                        Toggle("Показывать температуру в строке меню", isOn: Binding(
+                            get: { store.menuBarSensor == device.id },
+                            set: { _ in store.toggleMenuBar(device.id) }))
+                    }
+                    .toggleStyle(.switch).controlSize(.small).font(.caption)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
                 }
 
                 ForEach(device.extraCapabilities) { c in
