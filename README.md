@@ -2,7 +2,7 @@
 
 Управляйте Умным домом Яндекса прямо из строки меню macOS: свет, розетки, кондиционеры, датчики и сценарии в одном клике от вас, без телефона и без Алисы.
 
-![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black) ![Swift](https://img.shields.io/badge/Swift-SwiftUI-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black) ![Swift](https://img.shields.io/badge/Swift-SwiftUI-orange) ![License: MIT](https://img.shields.io/badge/license-MIT-blue) [![Boosty](https://img.shields.io/badge/Boosty-поддержать-F15F2C)](https://boosty.to/gambody)
 
 ## Возможности
 
@@ -108,7 +108,13 @@ bash ~/Desktop/yandex-smart-home-mac/build.sh
 
 ## Поддержка
 
-Нашли ошибку, есть идея или хотите сказать спасибо? Пишите в Telegram: **[t.me/dobroeagency](https://t.me/dobroeagency)**. В самом приложении эта ссылка тоже есть, внизу окна.
+Нашли ошибку или есть идея? Пишите в Telegram: **[t.me/dobroeagency](https://t.me/dobroeagency)**. В самом приложении эта ссылка тоже есть, внизу окна.
+
+### ☕ Поддержать автора
+
+Если хотите поддержать автора или сказать спасибо: **[boosty.to/gambody](https://boosty.to/gambody)**
+
+[![Поддержать на Boosty](https://img.shields.io/badge/Boosty-поддержать_автора-F15F2C)](https://boosty.to/gambody)
 
 ## Структура проекта
 
